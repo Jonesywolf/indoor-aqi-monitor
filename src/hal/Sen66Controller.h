@@ -7,6 +7,7 @@
 class Sen66Controller : public aqi::Sen66Transport {
 public:
     void begin();
+    static bool isAddressNack(int16_t error);
 
     int16_t reset() override;
     int16_t startMeasurement() override;

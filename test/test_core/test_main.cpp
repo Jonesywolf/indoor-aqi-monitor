@@ -1,7 +1,12 @@
 #include <unity.h>
 
+#include <cmath>
+#include <limits>
+
+#include "AirQuality.h"
 #include "BringUp.h"
 #include "Sen66.h"
+#include "StatusLight.h"
 
 using aqi::BringUpPattern;
 using aqi::IntervalTimer;
@@ -357,6 +362,214 @@ static void test_sen66_timers_survive_millis_rollover() {
                                          sampleAt + aqi::Sen66Monitor::kStaleAfterMs));
 }
 
+static void test_pm25_aqi_breakpoints_truncation_and_rounding() {
+    const struct {
+        float concentration;
+        uint16_t aqi;
+    } cases[] = {
+        {0.0f, 0},       {0.8f, 4},       {1.0f, 6},       {9.0f, 50},
+        {9.099f, 50},   {9.1f, 51},      {35.4f, 100},    {35.5f, 101},
+        {55.4f, 150},   {55.5f, 151},    {125.4f, 200},   {125.5f, 201},
+        {225.4f, 300},  {225.5f, 301},   {325.4f, 500},   {400.0f, 649},
+        {1000.0f, 1844}, {std::nextafter(125.5f, 0.0f), 200},
+    };
+    for (const auto &entry : cases) {
+        const auto result = aqi::pm25Aqi(entry.concentration);
+        TEST_ASSERT_TRUE(result.available);
+        TEST_ASSERT_EQUAL_UINT16(entry.aqi, result.value);
+    }
+}
+
+static void test_pm25_aqi_rejects_invalid_concentrations() {
+    TEST_ASSERT_FALSE(aqi::pm25Aqi(-0.01f).available);
+    TEST_ASSERT_FALSE(aqi::pm25Aqi(1000.1f).available);
+    TEST_ASSERT_FALSE(aqi::pm25Aqi(std::numeric_limits<float>::quiet_NaN()).available);
+    TEST_ASSERT_FALSE(aqi::pm25Aqi(std::numeric_limits<float>::infinity()).available);
+}
+
+static void test_pm25_window_fills_and_slides_across_millis_rollover() {
+    static aqi::Pm25Window window;
+    window.reset();
+    const uint32_t start = 0xFFFFFE00u;
+    const uint32_t windowMs = 600000;
+    const uint32_t interval = aqi::Sen66Monitor::kPollIntervalMs;
+    window.add(1000.0f, start);
+    for (uint32_t t = interval; t < windowMs; t += interval) {
+        window.add(9.0f, start + t);
+    }
+    TEST_ASSERT_FALSE(window.estimate(start + windowMs - 1).available);
+    TEST_ASSERT_EQUAL_UINT16(50, window.estimate(start + windowMs).value);
+    window.add(9.0f, start + windowMs);
+    const auto full = window.estimate(start + windowMs);
+    TEST_ASSERT_TRUE(full.available);
+    TEST_ASSERT_EQUAL_UINT16(50, full.value);  // the spike at the left edge expired
+    window.add(1000.0f, start + windowMs + interval);
+    TEST_ASSERT_EQUAL_UINT16(52, window.estimate(start + windowMs + interval).value);
+}
+
+static void test_pm25_window_restarts_after_invalid_sample_or_stale_gap() {
+    static aqi::Pm25Window window;
+    window.reset();
+    for (uint32_t t = 0; t <= 600000; t += 1000) {
+        window.add(5.0f, t);
+    }
+    TEST_ASSERT_TRUE(window.estimate(600000).available);
+    window.add(-1.0f, 601000);
+    TEST_ASSERT_FALSE(window.estimate(601000).available);
+    for (uint32_t t = 602000; t <= 1201000; t += 1000) {
+        window.add(5.0f, t);
+    }
+    TEST_ASSERT_FALSE(window.estimate(1201999).available);
+    window.add(5.0f, 1202000);
+    TEST_ASSERT_TRUE(window.estimate(1202000).available);
+    TEST_ASSERT_TRUE(window.estimate(1204999).available);
+    window.add(5.0f, 1205000);
+    TEST_ASSERT_FALSE(window.estimate(1205000).available);
+    TEST_ASSERT_FALSE(window.estimate(1208000).available);
+}
+
+static void assertIndoor(aqi::IndoorStatus status, aqi::IndoorLevel level,
+                         aqi::Sen66Metric cause) {
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(level), static_cast<int>(status.level));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(cause), static_cast<int>(status.cause));
+}
+
+static void test_indoor_status_uses_fresh_readings_and_worst_pollutant() {
+    using aqi::IndoorLevel;
+    using aqi::Sen66Metric;
+    FakeSen66Transport transport;
+    aqi::Sen66Monitor sensor(transport);
+    aqi::IndoorStatusPolicy policy({{800, 1000, 1400, 2000}}, {{150, 200, 300, 400}},
+                                   {{10, 50, 100, 200}});
+    sensor.begin(0);
+    sensor.update(1200);
+    assertIndoor(policy.update(sensor, 1200), IndoorLevel::NotReady, Sen66Metric::Count);
+
+    transport.ready = true;
+    transport.readings.pm2p5 = 90;
+    transport.readings.co2 = 799;
+    transport.readings.temperature = 0x7FFF;
+    transport.readings.humidity = 0x7FFF;
+    sensor.update(2300);
+    assertIndoor(policy.update(sensor, 2300), IndoorLevel::Good, Sen66Metric::Pm2p5);
+
+    transport.readings.pm2p5 = 91;
+    transport.readings.co2 = 800;
+    sensor.update(2550);
+    assertIndoor(policy.update(sensor, 2550), IndoorLevel::Moderate, Sen66Metric::Pm2p5);
+    transport.readings.co2 = 1000;
+    transport.readings.vocIndex = 2000;
+    sensor.update(2800);
+    assertIndoor(policy.update(sensor, 2800), IndoorLevel::Elevated, Sen66Metric::Co2);
+    transport.readings.vocIndex = 3000;
+    sensor.update(3050);
+    assertIndoor(policy.update(sensor, 3050), IndoorLevel::Poor, Sen66Metric::VocIndex);
+    transport.readings.noxIndex = 2000;
+    sensor.update(3300);
+    assertIndoor(policy.update(sensor, 3300), IndoorLevel::VeryPoor, Sen66Metric::NoxIndex);
+    transport.readings.pm2p5 = 0xFFFF;
+    sensor.update(3550);
+    assertIndoor(policy.update(sensor, 3550), IndoorLevel::NotReady, Sen66Metric::Count);
+    transport.readings.pm2p5 = 50;
+    sensor.update(3800);
+    assertIndoor(policy.update(sensor, 6799), IndoorLevel::VeryPoor, Sen66Metric::NoxIndex);
+    assertIndoor(policy.update(sensor, 6800), IndoorLevel::NotReady, Sen66Metric::Count);
+}
+
+static void test_indoor_status_hysteresis_delays_only_severity_decreases() {
+    using aqi::IndoorLevel;
+    using aqi::Sen66Metric;
+    FakeSen66Transport transport;
+    transport.ready = true;
+    transport.readings.pm2p5 = 50;
+    transport.readings.co2 = 999;
+    aqi::Sen66Monitor sensor(transport);
+    aqi::IndoorStatusPolicy policy({{800, 1000, 1400, 2000}}, {{150, 200, 300, 400}},
+                                   {{10, 50, 100, 200}});
+    sensor.begin(0);
+    sensor.update(1200);
+    sensor.update(2300);
+    assertIndoor(policy.update(sensor, 2300), IndoorLevel::Moderate, Sen66Metric::Co2);
+    transport.readings.co2 = 1000;
+    sensor.update(2550);
+    assertIndoor(policy.update(sensor, 2550), IndoorLevel::Elevated, Sen66Metric::Co2);
+    transport.readings.co2 = 950;
+    sensor.update(2800);
+    assertIndoor(policy.update(sensor, 2800), IndoorLevel::Elevated, Sen66Metric::Co2);
+    transport.readings.co2 = 949;
+    sensor.update(3050);
+    assertIndoor(policy.update(sensor, 3050), IndoorLevel::Moderate, Sen66Metric::Co2);
+    transport.readings.pm2p5 = 355;
+    sensor.update(3300);
+    assertIndoor(policy.update(sensor, 3300), IndoorLevel::Elevated, Sen66Metric::Pm2p5);
+    transport.readings.pm2p5 = 345;
+    sensor.update(3550);
+    assertIndoor(policy.update(sensor, 3550), IndoorLevel::Elevated, Sen66Metric::Pm2p5);
+    transport.readings.pm2p5 = 344;
+    sensor.update(3800);
+    assertIndoor(policy.update(sensor, 3800), IndoorLevel::Moderate, Sen66Metric::Pm2p5);
+}
+
+static void test_status_colors_and_unavailable_patterns_in_rgb_and_rgbw() {
+    using aqi::IndoorLevel;
+    const Rgbw off = {};
+    const bool formats[] = {false, true};
+    for (bool rgbw : formats) {
+        const auto color = [rgbw](IndoorLevel level, uint32_t t) {
+            return aqi::renderColor(aqi::statusColor(level, t), 4, rgbw);
+        };
+        assertColor({0, 4, 0, 0}, color(IndoorLevel::Good, 1500));
+        assertColor({4, 4, 0, 0}, color(IndoorLevel::Moderate, 1500));
+        assertColor({4, 2, 0, 0}, color(IndoorLevel::Elevated, 1500));
+        assertColor({4, 0, 0, 0}, color(IndoorLevel::Poor, 1500));
+        assertColor({3, 0, 4, 0}, color(IndoorLevel::VeryPoor, 1500));
+        assertColor({0, 4, 4, 0}, color(IndoorLevel::NotReady, 1023));
+        assertColor(off, color(IndoorLevel::NotReady, 1024));
+        assertColor({0, 0, 4, 0}, color(IndoorLevel::NoSensor, 0));
+        assertColor(off, color(IndoorLevel::NoSensor, 256));
+        assertColor({4, 0, 4, 0}, color(IndoorLevel::Fault, 0));
+        assertColor(off, color(IndoorLevel::Fault, 256));
+        assertColor({4, 0, 4, 0}, color(IndoorLevel::Fault, 512));
+        assertColor(off, color(IndoorLevel::Fault, 768));
+        assertColor({4, 0, 4, 0}, color(IndoorLevel::Fault, 2048));
+    }
+}
+
+static void test_lux_filters_new_samples_and_uses_hysteresis() {
+    aqi::AmbientBrightness brightness(24, 0, 4);
+    TEST_ASSERT_EQUAL_UINT8(0, brightness.update({0, 0, true}, 0));
+    TEST_ASSERT_EQUAL_UINT8(12, brightness.update({20, 100, true}, 100));
+    TEST_ASSERT_EQUAL_UINT8(12, brightness.update({4, 200, true}, 200));
+    TEST_ASSERT_EQUAL_UINT8(0, brightness.update({0, 300, true}, 300));
+    TEST_ASSERT_EQUAL_UINT8(12, brightness.update({100, 400, true}, 400));
+    for (uint32_t now = 401; now < 500; ++now) {
+        TEST_ASSERT_EQUAL_UINT8(12, brightness.update({100, 400, true}, now));
+    }
+    TEST_ASSERT_EQUAL_UINT8(12, brightness.update({100, 500, true}, 500));
+    TEST_ASSERT_EQUAL_UINT8(24, brightness.update({100, 600, true}, 600));
+    TEST_ASSERT_EQUAL_UINT8(24, brightness.update({10, 700, true}, 700));
+    TEST_ASSERT_EQUAL_UINT8(12, brightness.update({10, 800, true}, 800));
+}
+
+static void test_lux_missing_invalid_or_stale_uses_capped_fallback() {
+    aqi::AmbientBrightness brightness(24, 0, 4);
+    const uint32_t start = 0xFFFFFF00u;
+    TEST_ASSERT_EQUAL_UINT8(4, brightness.update({0, 0, false}, start));
+    TEST_ASSERT_EQUAL_UINT8(24, brightness.update({100, start, true}, start));
+    TEST_ASSERT_EQUAL_UINT8(24, brightness.update({100, start, true}, start + 2999));
+    TEST_ASSERT_EQUAL_UINT8(4, brightness.update({100, start, true}, start + 3000));
+    TEST_ASSERT_EQUAL_UINT8(0, brightness.update({0, start + 3000, true}, start + 3000));
+    TEST_ASSERT_EQUAL_UINT8(4, brightness.update({-1, 0, true}, 0));
+    TEST_ASSERT_EQUAL_UINT8(4, brightness.update(
+        {std::numeric_limits<float>::infinity(), 0, true}, 0));
+    aqi::AmbientBrightness capped(3, 6, 4);
+    TEST_ASSERT_EQUAL_UINT8(3, capped.update({0, 0, false}, 0));
+    TEST_ASSERT_EQUAL_UINT8(3, capped.update({0, 1, true}, 1));
+    aqi::AmbientBrightness off(0, 4, 4);
+    TEST_ASSERT_EQUAL_UINT8(0, off.update({0, 0, false}, 0));
+    TEST_ASSERT_EQUAL_UINT8(0, off.update({100, 1, true}, 1));
+}
+
 static int runTests() {
     UNITY_BEGIN();
     RUN_TEST(test_timer_fires_exactly_at_deadline);
@@ -378,6 +591,15 @@ static int runTests() {
     RUN_TEST(test_sen66_measurement_read_error_enters_backoff);
     RUN_TEST(test_sen66_recovers_and_resumes_readings_after_backoff);
     RUN_TEST(test_sen66_timers_survive_millis_rollover);
+    RUN_TEST(test_pm25_aqi_breakpoints_truncation_and_rounding);
+    RUN_TEST(test_pm25_aqi_rejects_invalid_concentrations);
+    RUN_TEST(test_pm25_window_fills_and_slides_across_millis_rollover);
+    RUN_TEST(test_pm25_window_restarts_after_invalid_sample_or_stale_gap);
+    RUN_TEST(test_indoor_status_uses_fresh_readings_and_worst_pollutant);
+    RUN_TEST(test_indoor_status_hysteresis_delays_only_severity_decreases);
+    RUN_TEST(test_status_colors_and_unavailable_patterns_in_rgb_and_rgbw);
+    RUN_TEST(test_lux_filters_new_samples_and_uses_hysteresis);
+    RUN_TEST(test_lux_missing_invalid_or_stale_uses_capped_fallback);
     return UNITY_END();
 }
 

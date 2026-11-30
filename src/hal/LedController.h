@@ -17,6 +17,7 @@ public:
 
     // Renders unscaled source colors through the brightness cap and pushes one frame.
     void show(const aqi::BringUpPattern &pattern);
+    void show(const aqi::Rgbw &color);
     void clear();
 
 private:

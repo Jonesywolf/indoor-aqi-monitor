@@ -6,7 +6,8 @@ Development happens in milestones that can each be verified independently. Each 
 | --- | --- | --- |
 | 1. Skeleton & bring-up ✅ code done | Host tests, RGBW + RGB firmware builds | Bare board (Serial, on-device tests); SK6812 strip (colors/order) |
 | 2. SEN66 & Serial telemetry ✅ code done | Sensor state machine and parsing against a fake transport | SEN66 + adequate 3.3 V supply |
-| 3. Scoring, status LEDs, dimming | AQI / indoor-status / lux-dimming policy tests | VEML7700; final 2×2 WS2812B matrix |
+| 3. Scoring, status LEDs, dimming policy ✅ code done | AQI, indoor-status, RGB/RGBW, and dimming tests with no real lux input | Verify status patterns and brightness on the strip and final 2×2 WS2812B matrix |
+| 3.5. VEML7700 ambient light sensor | Driver state and error handling against a fake transport | VEML7700 shared-bus operation, response to room light, and placement |
 | 4. Wi-Fi, MQTT, Home Assistant | Payload & discovery tests; Python validator against sample messages; local broker | Board on Wi-Fi; Home Assistant on the Mac Mini |
 
 The firmware must work with any optional part missing. With no SEN66, it shows a "no sensor" status, never "good air". With no VEML7700, it uses dim brightness. With no network, Serial logging and the LEDs keep working.
@@ -25,7 +26,7 @@ There are no hard real-time requirements. Readings arrive about once per second,
 ### Structure
 
 - `lib/MonitorCore/`: pure C++ logic with no Arduino headers, including timers, patterns, scoring, and status policy. It is tested on the PC (`pio test -e native`) and on the board (`pio test -e esp32-c3-test`).
-- `src/hal/`: thin hardware adapters for LEDs, SEN66, and VEML7700.
+- `src/hal/`: thin hardware adapters for LEDs, SEN66, and VEML7700 (stub until Milestone 3.5).
 - `src/services/`: Wi-Fi and MQTT (Milestone 4).
 - `src/app/`: orchestration only.
 - Configuration is in `include/config.h`; local overrides and secrets go in the gitignored `include/config.local.h`.
@@ -35,7 +36,7 @@ There are no hard real-time requirements. Readings arrive about once per second,
 
 ## Milestone 1 — Project skeleton & Serial bring-up ✅
 
-Done in code: `platformio.ini` (RGBW, RGB, native-test, and on-device-test environments); validated pin/LED configuration; a non-blocking Serial status line; a low-brightness red/green/blue/white/off + chase LED test. The PC suite has 19 tests: 12 for Milestone 1 and 7 for SEN66.
+Done in code: `platformio.ini` (RGBW, RGB, native-test, and on-device-test environments); validated pin/LED configuration; a non-blocking Serial status line; a low-brightness red/green/blue/white/off + chase LED test. The PC suite retains the original 12 bring-up and 7 SEN66 tests alongside the Milestone 3 tests.
 
 Remaining: the hardware checklist in [README.md](README.md#milestone-1-hardware-checklist-pending--board-not-yet-connected).
 
@@ -60,41 +61,35 @@ Goal: reliably read all nine SEN66 values and print them, handling missing, warm
 
 The implementation keeps the Milestone 1 LED diagnostic active while the sensor starts and reports readings. The official Sensirion Arduino library is pinned to 1.3.1; simple reset/start commands are sent directly over `Wire` so the library's built-in 1200 ms reset and 50 ms start delays do not block the main loop. Its data-ready/read API has fixed 20 ms waits, which are scheduled outside the loop and bounded by the I2C timeout.
 
-## Milestone 3 — Transparent scoring, status LEDs, ambient dimming
+## Milestone 3 — Transparent scoring, status LEDs, dimming policy ✅ code done; hardware pending
 
 ### Scoring (research summary)
 
-The EPA AQI covers outdoor **PM, ozone, CO, SO₂ and NO₂**. It does not cover CO₂ or Sensirion VOC/NOx indices. The official particle AQI uses **24-hour averages**; AirNow's "NowCast" uses several hours of data. VOC/NOx indices are **relative**: they adapt to the room's recent baseline (VOC index 100 ≈ typical background) and are not concentrations. So taking the maximum of a PM2.5 AQI, a CO₂ ppm figure and a VOC index would compare unlike quantities. Instead the firmware will report two **separately named** results:
+The EPA AQI covers outdoor **PM, ozone, CO, SO₂ and NO₂**, not CO₂ or Sensirion VOC/NOx indices. The official particle AQI uses **24-hour averages**; AirNow's "NowCast" uses several hours of data. The monitor reports two **separately named** results:
 
-1. **PM2.5 AQI (estimate):** the EPA PM2.5 breakpoint method on a short rolling average, such as 10 minutes, documented in the payload. It is labeled as an *indoor estimate*, not official daily AQI or NowCast.
-   - Use the **2024-revised** PM2.5 breakpoints from the current EPA [Technical Assistance Document](https://www.airnow.gov/publications/air-quality-index/technical-assistance-document-for-reporting-the-daily-aqi/), including its truncation (0.1 µg/m³) and rounding rules. Verify the table against the document when implementing.
-   - For reference, the 2024 table's "Good" range ends at 9.0 µg/m³ and "Moderate" at 35.4 µg/m³.
-2. **Indoor status (worst pollutant):** each pollutant gets a severity level using its own documented thresholds. The LEDs show the worst level and the payload names which pollutant caused it.
-   - PM2.5: the AQI categories above.
-   - CO₂: ventilation thresholds; candidate defaults are ~800 / 1000 / 1400 / 2000 ppm. These are not health standards; find sources for the defaults and keep them configurable.
-   - VOC / NOx indices: event thresholds relative to Sensirion's baseline (VOC 100, NOx 1), using Sensirion's guidance.
-   - Temperature and humidity are comfort readings and do not affect air-quality status.
-   - Missing or warming-up data produces a "not ready" status, never "good". Use hysteresis around thresholds to prevent flicker.
+1. **PM2.5 AQI (indoor estimate):** apply the EPA's **2024-revised** breakpoints, truncation and rounding to a rolling 10-minute sample average. Withhold the estimate until a full window has elapsed, starting over after invalid data or a stale gap. It is not the official daily AQI or NowCast.
+2. **Indoor status (worst pollutant):** score the latest fresh PM2.5 sample with the EPA concentration bands, and CO₂, VOC, and NOx with separate configurable ventilation/event thresholds. Report the worst severity and its pollutant. This result can appear before the PM2.5 AQI estimate: all four pollutant readings must be valid and fresh, but the LEDs do not wait for the full PM2.5 window. On a drop, hysteresis keeps the LEDs from flickering at a boundary. Temperature and humidity do not affect the status.
 
-Raw values are always published unchanged (Milestone 4). These scores are for display only.
+The [README](README.md#scoring-and-status-lights) documents the thresholds, tie order, and patterns. Milestone 4 will publish available raw values unchanged.
 
 ### Status LEDs
 
-- Use EPA-style colors for severity: green → yellow → orange → red → purple. Use distinct patterns for warming-up, no sensor, and fault states.
+- Use green → yellow → orange → red → purple (purple also covers Hazardous PM2.5). Use distinct patterns for Not Ready (warming up, missing/stale readings), No Sensor (address NACK), and Fault (other driver errors).
 - Every pixel shows the same status, so the code works on the 4-pixel strip and the 2×2 matrix without any spatial mapping. On RGBW pixels, the white channel stays off for status colors.
+- Keep the color/white/chase diagnostic available through a build-time setting.
 
-### Ambient-light dimming (VEML7700)
+### Dimming policy and tests (no hardware)
 
-- Optional [VEML7700](https://learn.adafruit.com/adafruit-veml7700/overview) lux sensor on the **same I2C bus**, so no extra GPIO is needed. Before wiring, check its address against the SEN66, the bus pull-ups, and the breakout's power.
-- Map lux to brightness with filtering and hysteresis. In a dark room, use a configurable minimum: very dim or off. **If the sensor is missing or its readings are stale, default to dim.** Sensor integration time is handled with timers, not delays.
-- Mount it facing away from the status LEDs, so they don't brighten themselves in a loop. Disable or cover the breakout's power LED.
-- No sunset scheduling or location lookup; the room's actual brightness is measured directly.
+- Filter lux and apply hysteresis between brightness bands. Allow a configurable dark-room minimum, including off. Use a separate dim fallback when lux is missing or stale. The Milestone 3 VEML7700 stub always reports lux unavailable, so firmware uses the dim fallback.
+- Test PM2.5 breakpoints, truncation/rounding, invalid inputs, full-window readiness, rolling expiration, and rollover.
+- Test pollutant severity and tie order, invalid/stale data, hysteresis, RGB/RGBW rendering, and synthetic lux including fallback and off mode.
 
-### Tests (no hardware)
+## Milestone 3.5 — VEML7700 ambient light sensor
 
-- Every PM2.5 breakpoint boundary, truncation and rounding, and negative, NaN and out-of-range values.
-- Per-pollutant severity, worst-pollutant selection, invalid or stale data, and hysteresis.
-- Lux → brightness transitions, missing-sensor fallback, off mode, and RGB/RGBW rendering.
+- Replace the Phase 3 stub with an optional [VEML7700](https://learn.adafruit.com/adafruit-veml7700/overview) driver on the existing I2C bus; no extra GPIO. Check the VEML7700's `0x10` address against the SEN66's `0x6B`, the combined bus pull-ups, and the breakout's power requirements.
+- Use timers for integration and retries, not delays. Supply timestamped lux to the existing policy; keep the dim fallback if the sensor is missing, invalid, or stale. Exercise integration timing, errors, unplug/recovery, and rollover against a fake transport.
+- On the board, verify that both sensors can share the bus and that transitions between dark and bright rooms work without disrupting SEN66 readings, LEDs, or Serial. Check the measured worst loop time.
+- Mount the sensor facing away from the status LEDs to avoid feedback. Disable or cover the breakout's power LED. No sunset scheduling or location lookup.
 
 ## Milestone 4 — Wi-Fi, MQTT & Home Assistant
 
@@ -109,13 +104,13 @@ An MQTT **broker**, such as [Mosquitto](https://mosquitto.org/), is a small serv
 
 - Wi-Fi reconnects using events, with timed backoff; no blocking `WiFi.begin()` wait loops. Use an MQTT client that works with the pinned ESP32 Arduino core. Check that a broker that can't be reached doesn't exceed the per-loop time limit (see *Timing* above).
 - Publish one **versioned JSON message** about every 10–60 s (configurable). It contains:
-  - all nine raw sensor values
+  - available raw sensor values from the nine SEN66 fields
   - per-value validity
   - sensor state and data age
   - PM2.5 AQI estimate, plus its averaging window
   - indoor status, plus the pollutant causing it
   - lux and LED brightness, when the VEML7700 is enabled
-- Invalid values are sent as JSON `null` or omitted — never `0` or `NaN`.
+- Omit unavailable measurements and derived scores, including the PM2.5 estimate before its full window and indoor status when Not Ready. Do not send nulls, numeric placeholders, or an unavailable status as a score; retain separate validity and sensor-state metadata.
 - **Home Assistant discovery:** one entity per raw reading, with appropriate `device_class`, `unit_of_measurement`, and `state_class: measurement`, so Home Assistant records long-term statistics for trend graphs. Add separate entities for the AQI estimate and indoor status.
   - Discovery uses stable unique IDs based on the chip ID.
   - VOC/NOx indices have no unit, and their device class must not imply a gas concentration.
@@ -126,7 +121,7 @@ An MQTT **broker**, such as [Mosquitto](https://mosquitto.org/), is a small serv
 
 ### Tests
 
-- **No hardware:** exact JSON format, units and null handling; discovery messages and IDs; reconnect/backoff timing; override command parsing and expiry; Python validator against sample messages.
+- **No hardware:** exact JSON format, units and omission of unavailable readings/scores; discovery messages and IDs; reconnect/backoff timing; override command parsing and expiry; Python validator against sample messages.
 - **Hardware:** unplugging and restoring the broker or Wi-Fi does not stall the LEDs or sensor; entities appear in Home Assistant, update, and graph over time; restarting Home Assistant re-creates them; the Python script receives every field.
 
 ---
@@ -136,6 +131,7 @@ An MQTT **broker**, such as [Mosquitto](https://mosquitto.org/), is a small serv
 - EPA AQI basics and pollutants: <https://www.airnow.gov/aqi/aqi-basics/>
 - Daily AQI vs NowCast averaging: <https://www.airnow.gov/aqi/aqi-basics/using-air-quality-index/>
 - 2024 PM NAAQS / AQI revision: <https://www.epa.gov/pm-pollution/final-reconsideration-national-ambient-air-quality-standards-particulate-matter-pm>
+- EPA AQI calculation and breakpoints: [AirNow Technical Assistance Document](https://www.airnow.gov/publications/air-quality-index/technical-assistance-document-for-reporting-the-daily-aqi/) and [40 CFR Part 58, Appendix G](https://www.law.cornell.edu/cfr/text/40/appendix-G_to_part_58)
 - Sensirion SEN66: <https://sensirion.com/products/catalog/SEN66> and driver <https://github.com/Sensirion/arduino-i2c-sen66>
 - Sensirion VOC/NOx index algorithm: <https://github.com/Sensirion/gas-index-algorithm>
 - Home Assistant MQTT & discovery: <https://www.home-assistant.io/integrations/mqtt/>

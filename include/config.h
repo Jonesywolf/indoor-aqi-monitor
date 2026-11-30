@@ -34,6 +34,34 @@
 #define AQI_LED_BRIGHTNESS 24
 #endif
 
+// Brightness when lux is missing/stale, and minimum when valid lux is low.
+#ifndef AQI_LED_FALLBACK_BRIGHTNESS
+#define AQI_LED_FALLBACK_BRIGHTNESS 4
+#endif
+
+#ifndef AQI_LED_DARK_BRIGHTNESS
+#define AQI_LED_DARK_BRIGHTNESS 4
+#endif
+
+// 1 runs the color/white/chase diagnostic instead of showing the indoor status.
+#ifndef AQI_LED_DIAGNOSTIC
+#define AQI_LED_DIAGNOSTIC 0
+#endif
+
+// --- Indoor scoring --------------------------------------------------------
+// Four increasing thresholds: moderate, elevated, poor, very poor.
+#ifndef AQI_CO2_THRESHOLDS
+#define AQI_CO2_THRESHOLDS 800, 1000, 1400, 2000
+#endif
+
+#ifndef AQI_VOC_THRESHOLDS
+#define AQI_VOC_THRESHOLDS 150, 200, 300, 400
+#endif
+
+#ifndef AQI_NOX_THRESHOLDS
+#define AQI_NOX_THRESHOLDS 10, 50, 100, 200
+#endif
+
 // --- I2C --------------------------------------------------------------------
 #ifndef AQI_I2C_SDA_PIN
 #define AQI_I2C_SDA_PIN 6
@@ -73,6 +101,12 @@ static_assert(AQI_LED_COUNT > 0 && AQI_LED_COUNT <= 256, "AQI_LED_COUNT must be 
 static_assert(AQI_LED_RGBW == 0 || AQI_LED_RGBW == 1, "AQI_LED_RGBW must be 0 or 1");
 static_assert(AQI_LED_BRIGHTNESS >= 0 && AQI_LED_BRIGHTNESS <= 255,
               "AQI_LED_BRIGHTNESS must be 0..255");
+static_assert(AQI_LED_FALLBACK_BRIGHTNESS >= 0 && AQI_LED_FALLBACK_BRIGHTNESS <= 255,
+              "AQI_LED_FALLBACK_BRIGHTNESS must be 0..255");
+static_assert(AQI_LED_DARK_BRIGHTNESS >= 0 && AQI_LED_DARK_BRIGHTNESS <= 255,
+              "AQI_LED_DARK_BRIGHTNESS must be 0..255");
+static_assert(AQI_LED_DIAGNOSTIC == 0 || AQI_LED_DIAGNOSTIC == 1,
+              "AQI_LED_DIAGNOSTIC must be 0 or 1");
 static_assert(AQI_BRINGUP_STEP_MS > 0 && AQI_STATUS_INTERVAL_MS > 0,
               "timer intervals must be non-zero");
 static_assert(AQI_I2C_TIMEOUT_MS > 0, "AQI_I2C_TIMEOUT_MS must be non-zero");

@@ -1,6 +1,7 @@
 #include "hal/Sen66Controller.h"
 
 #include <SensirionI2cSen66.h>
+#include <SensirionErrors.h>
 #include <Wire.h>
 
 #include "config.h"
@@ -17,6 +18,10 @@ void Sen66Controller::begin() {
     Wire.begin(AQI_I2C_SDA_PIN, AQI_I2C_SCL_PIN);
     Wire.setTimeOut(AQI_I2C_TIMEOUT_MS);
     sensor.begin(Wire, AQI_SEN66_I2C_ADDRESS);
+}
+
+bool Sen66Controller::isAddressNack(int16_t error) {
+    return error == mapWireError(2) || error == (WriteError | I2cAddressNack);
 }
 
 int16_t Sen66Controller::reset() {

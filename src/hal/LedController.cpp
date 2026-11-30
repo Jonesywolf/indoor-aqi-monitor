@@ -45,6 +45,12 @@ void LedController::show(const aqi::BringUpPattern &pattern) {
     strip.show();
 }
 
+void LedController::show(const aqi::Rgbw &color) {
+    const aqi::Rgbw c = aqi::renderColor(color, brightness_, hasWhiteChannel());
+    strip.fill(strip.Color(c.r, c.g, c.b, c.w));
+    strip.show();
+}
+
 void LedController::clear() {
     strip.clear();
     strip.show();
