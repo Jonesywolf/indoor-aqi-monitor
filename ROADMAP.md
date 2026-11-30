@@ -5,7 +5,7 @@ Development happens in milestones that can each be verified independently. Each 
 | Milestone | Can complete without hardware | Needs hardware later |
 | --- | --- | --- |
 | 1. Skeleton & bring-up ✅ code done | Host tests, RGBW + RGB firmware builds | Bare board (Serial, on-device tests); SK6812 strip (colors/order) |
-| 2. SEN66 & Serial telemetry | Sensor state machine and parsing against a fake transport | SEN66 + adequate 3.3 V supply |
+| 2. SEN66 & Serial telemetry ✅ code done | Sensor state machine and parsing against a fake transport | SEN66 + adequate 3.3 V supply |
 | 3. Scoring, status LEDs, dimming | AQI / indoor-status / lux-dimming policy tests | VEML7700; final 2×2 WS2812B matrix |
 | 4. Wi-Fi, MQTT, Home Assistant | Payload & discovery tests; Python validator against sample messages; local broker | Board on Wi-Fi; Home Assistant on the Mac Mini |
 
@@ -18,7 +18,7 @@ The firmware must work with any optional part missing. With no SEN66, it shows a
 There are no hard real-time requirements. Readings arrive about once per second, publishing is slower, and the LED signal timing is generated in hardware by the NeoPixel library's RMT driver. "Latency" here means only that **one slow subsystem must not freeze the others**, and that should be measured rather than assumed:
 
 - **Milestone 1:** `loop()` never calls `delay()`. Each subsystem has its own rollover-safe `millis()` timer, and the Serial status line reports `worst_loop`.
-- **Milestone 2:** set a documented maximum time for a single `loop()` pass, for example a few tens of ms, based on the SEN66 library's measured command delays. Log any overrun along with the subsystem responsible.
+- **Milestone 2:** the pinned SEN66 driver waits 20 ms for each data-ready/read command. The normal ready-and-read path can add about 40 ms to one pass; a 30 ms I2C timeout bounds the failed-transaction path. The default 75 ms SEN66 operation threshold logs overruns, and hardware testing must confirm the observed worst loop time.
 - **Milestone 4:** verify that Wi-Fi/broker outages and reconnects stay within that limit. Move networking into its own FreeRTOS task **only if** the measurements show it's needed.
 - No generic schedulers or RTOS task structures are added in advance.
 
@@ -35,11 +35,11 @@ There are no hard real-time requirements. Readings arrive about once per second,
 
 ## Milestone 1 — Project skeleton & Serial bring-up ✅
 
-Done in code: `platformio.ini` (RGBW, RGB, native-test, and on-device-test environments); validated pin/LED configuration; a non-blocking Serial status line; a low-brightness red/green/blue/white/off + chase LED test; 12 unit tests passing on the PC.
+Done in code: `platformio.ini` (RGBW, RGB, native-test, and on-device-test environments); validated pin/LED configuration; a non-blocking Serial status line; a low-brightness red/green/blue/white/off + chase LED test. The PC suite has 19 tests: 12 for Milestone 1 and 7 for SEN66.
 
 Remaining: the hardware checklist in [README.md](README.md#milestone-1-hardware-checklist-pending--board-not-yet-connected).
 
-## Milestone 2 — SEN66 driver & Serial telemetry
+## Milestone 2 — SEN66 driver & Serial telemetry ✅ code done; hardware pending
 
 Goal: reliably read all nine SEN66 values and print them, handling missing, warming-up, and faulty sensors without blocking.
 
@@ -57,6 +57,8 @@ Goal: reliably read all nine SEN66 values and print them, handling missing, warm
 - Log each parsed reading and any errors to Serial. A missing sensor must not stop the LEDs or the status line.
 - **Tests (no hardware):** a fake I2C transport that simulates delayed readiness, reset/retry timing, placeholder values, CRC errors, stale data, failure → recovery, and `millis()` rollover.
 - **Hardware check:** real readings look plausible (e.g. CO₂ rises when you breathe near the sensor). Measure the worst loop time with the sensor attached. Check that the 3.3 V supply holds up at the sensor's 350 mA peak.
+
+The implementation keeps the Milestone 1 LED diagnostic active while the sensor starts and reports readings. The official Sensirion Arduino library is pinned to 1.3.1; simple reset/start commands are sent directly over `Wire` so the library's built-in 1200 ms reset and 50 ms start delays do not block the main loop. Its data-ready/read API has fixed 20 ms waits, which are scheduled outside the loop and bounded by the I2C timeout.
 
 ## Milestone 3 — Transparent scoring, status LEDs, ambient dimming
 

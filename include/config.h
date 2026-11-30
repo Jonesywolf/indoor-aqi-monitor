@@ -34,13 +34,25 @@
 #define AQI_LED_BRIGHTNESS 24
 #endif
 
-// --- I2C (reserved for SEN66 in Milestone 2, VEML7700 in Milestone 3) -------
+// --- I2C --------------------------------------------------------------------
 #ifndef AQI_I2C_SDA_PIN
 #define AQI_I2C_SDA_PIN 6
 #endif
 
 #ifndef AQI_I2C_SCL_PIN
 #define AQI_I2C_SCL_PIN 7
+#endif
+
+#ifndef AQI_SEN66_I2C_ADDRESS
+#define AQI_SEN66_I2C_ADDRESS 0x6B
+#endif
+
+#ifndef AQI_I2C_TIMEOUT_MS
+#define AQI_I2C_TIMEOUT_MS 30
+#endif
+
+#ifndef AQI_MAX_SENSOR_OPERATION_US
+#define AQI_MAX_SENSOR_OPERATION_US 75000
 #endif
 
 // --- Serial and timing ------------------------------------------------------
@@ -63,6 +75,9 @@ static_assert(AQI_LED_BRIGHTNESS >= 0 && AQI_LED_BRIGHTNESS <= 255,
               "AQI_LED_BRIGHTNESS must be 0..255");
 static_assert(AQI_BRINGUP_STEP_MS > 0 && AQI_STATUS_INTERVAL_MS > 0,
               "timer intervals must be non-zero");
+static_assert(AQI_I2C_TIMEOUT_MS > 0, "AQI_I2C_TIMEOUT_MS must be non-zero");
+static_assert(AQI_MAX_SENSOR_OPERATION_US > 0,
+              "AQI_MAX_SENSOR_OPERATION_US must be non-zero");
 
 // ESP32-C3: GPIO 0-21 exist; 18/19 are the native USB D-/D+ used for Serial and flashing.
 #define AQI_PIN_IS_USABLE(pin) ((pin) >= 0 && (pin) <= 21 && (pin) != 18 && (pin) != 19)
