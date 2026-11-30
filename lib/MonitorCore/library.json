@@ -1,0 +1,7 @@
+{
+  "name": "MonitorCore",
+  "version": "0.1.0",
+  "description": "Hardware-independent logic for the Indoor AQI Monitor (host- and device-testable).",
+  "frameworks": "*",
+  "platforms": "*"
+}
