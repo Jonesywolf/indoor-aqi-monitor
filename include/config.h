@@ -4,18 +4,9 @@
 // (see platformio.ini) or in an optional, gitignored include/config.local.h
 // (copy include/config.local.example.h). Secrets will live in config.local.h only.
 
-#if defined(__has_include)
-#if __has_include("config.local.h")
-#include "config.local.h"
-#endif
-#endif
+#include "pins.h"
 
 // --- LEDs -------------------------------------------------------------------
-// Provisional, NOT yet verified on hardware: GPIO 3, four pixels.
-#ifndef AQI_LED_PIN
-#define AQI_LED_PIN 3
-#endif
-
 #ifndef AQI_LED_COUNT
 #define AQI_LED_COUNT 4
 #endif
@@ -63,14 +54,6 @@
 #endif
 
 // --- I2C --------------------------------------------------------------------
-#ifndef AQI_I2C_SDA_PIN
-#define AQI_I2C_SDA_PIN 6
-#endif
-
-#ifndef AQI_I2C_SCL_PIN
-#define AQI_I2C_SCL_PIN 7
-#endif
-
 #ifndef AQI_SEN66_I2C_ADDRESS
 #define AQI_SEN66_I2C_ADDRESS 0x6B
 #endif
@@ -112,12 +95,3 @@ static_assert(AQI_BRINGUP_STEP_MS > 0 && AQI_STATUS_INTERVAL_MS > 0,
 static_assert(AQI_I2C_TIMEOUT_MS > 0, "AQI_I2C_TIMEOUT_MS must be non-zero");
 static_assert(AQI_MAX_SENSOR_OPERATION_US > 0,
               "AQI_MAX_SENSOR_OPERATION_US must be non-zero");
-
-// ESP32-C3: GPIO 0-21 exist; 18/19 are the native USB D-/D+ used for Serial and flashing.
-#define AQI_PIN_IS_USABLE(pin) ((pin) >= 0 && (pin) <= 21 && (pin) != 18 && (pin) != 19)
-static_assert(AQI_PIN_IS_USABLE(AQI_LED_PIN), "AQI_LED_PIN is not a usable ESP32-C3 GPIO");
-static_assert(AQI_PIN_IS_USABLE(AQI_I2C_SDA_PIN) && AQI_PIN_IS_USABLE(AQI_I2C_SCL_PIN),
-              "I2C pins are not usable ESP32-C3 GPIOs");
-static_assert(AQI_LED_PIN != AQI_I2C_SDA_PIN && AQI_LED_PIN != AQI_I2C_SCL_PIN &&
-                  AQI_I2C_SDA_PIN != AQI_I2C_SCL_PIN,
-              "LED and I2C pins must be distinct");

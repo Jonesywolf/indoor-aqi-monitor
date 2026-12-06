@@ -1,6 +1,6 @@
 #pragma once
 
-// Copy to include/config.local.h (gitignored) to override defaults from config.h
+// Copy to include/config.local.h (gitignored) to override defaults from config.h and pins.h
 // without editing tracked files. Wi-Fi/MQTT credentials will go here in Milestone 4.
 
 // Example: final 2x2 WS2812B matrix

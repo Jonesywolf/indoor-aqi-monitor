@@ -15,15 +15,29 @@ Firmware for a standalone indoor air-quality monitor: an **ESP32-C3 SuperMini**,
 
 Wiring notes:
 
-- ESP32-C3 logic is 3.3 V. Many WS2812B/SK6812 parts powered at 5 V need a 3.3 V→5 V level shifter (e.g. 74AHCT125) on the data line to be reliable.
-- Add a ~330 Ω series resistor on the data line near the first LED. Add a bulk capacitor (e.g. 100–1000 µF) across the LED supply. Use a common ground between the LEDs, the board, and every supply.
-- Size the LED supply for full brightness, about 60–80 mA per pixel at full white. Software brightness limiting is not a substitute for adequate power.
-- Avoid strapping pins (GPIO 2, 8, 9) for new external connections, and check your SuperMini's silkscreen.
-- SEN66 (Milestone 2) needs **3.3 V at up to 350 mA peak** per Sensirion. Check that the SuperMini regulator can supply that alongside everything else; otherwise use an external 3.3 V regulator.
+With power disconnected, wire by signal name (not wire color alone):
+
+| Connection | Wire to |
+| --- | --- |
+| SEN66 pin 1, VDD | Regulated **3.3 V** (±5%), capable of at least 350 mA peak for the sensor |
+| SEN66 pin 2, GND | Common ground |
+| SEN66 pin 3, SDA | SuperMini GPIO 6 |
+| SEN66 pin 4, SCL | SuperMini GPIO 7 |
+| SEN66 pins 5 and 6, NC | Leave unconnected |
+| LED 5 V and GND | Suitable 5 V supply and common ground |
+| LED DIN (first pixel) | SuperMini GPIO 3, through a 3.3 V→5 V level shifter and ~330 Ω series resistor near DIN |
+
+The SEN66 pin numbers and optional cable colors are in [Sensirion's wiring guide](https://github.com/Sensirion/arduino-i2c-sen66#connect-the-sensor); check the connector orientation before applying power. If using a breakout, follow its labels and supply specifications instead of assuming its connector pin numbering matches the bare sensor.
+
+- Use an external regulated 3.3 V sensor supply unless the SuperMini's regulator is known to handle the sensor's 350 mA peak **plus** the board's own load. Connect its ground to the SuperMini ground; do not connect independent regulator outputs together. Never apply 5 V to the bare SEN66 supply.
+- I2C needs SDA and SCL pull-ups to **3.3 V**, not 5 V. If none are fitted, add one approximately 4.7 kΩ resistor from each line to 3.3 V; check existing breakout pull-ups first.
+- ESP32-C3 logic is 3.3 V. Many 5 V WS2812B/SK6812 parts need a level shifter such as a 5 V-powered 74AHCT125 for reliable data; connect its ground to common ground and configure its output enable according to its datasheet.
+- Add a bulk capacitor (e.g. 100–1000 µF, rated for the supply voltage) across the LED supply. Size that supply for full brightness, about 60–80 mA per pixel at full white. Software brightness limiting is not a substitute for adequate power.
+- Connect all grounds together, but do not tie independent 5 V supply outputs together or backfeed USB. Avoid strapping pins (GPIO 2, 8, 9) for new connections, and check your SuperMini's silkscreen.
 
 ## Configuration
 
-All hardware settings live in [include/config.h](include/config.h). They are validated at compile time, for example rejecting USB pins or a color order that doesn't match the channel count.
+GPIO defaults live in [include/pins.h](include/pins.h); other settings live in [include/config.h](include/config.h). They are validated at compile time, for example rejecting USB pins or a color order that doesn't match the channel count. Pin validation does not guarantee that a GPIO is exposed or safe on a particular SuperMini board.
 
 To override settings without editing tracked files, copy [include/config.local.example.h](include/config.local.example.h) to `include/config.local.h`. That file is gitignored; Wi-Fi/MQTT credentials will also go there in Milestone 4.
 
